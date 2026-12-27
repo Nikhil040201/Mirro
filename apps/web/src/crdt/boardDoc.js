@@ -24,7 +24,7 @@ export function createBoardCrdt(boardId, token) {
 
   const params = { room: boardId };
   if (token) params.token = token;
-
+console.log('[Mirro] VITE_WS_URL at build:', JSON.stringify(import.meta.env.VITE_WS_URL));
   const provider = new WebsocketProvider(wsUrl, boardId, ydoc, { params });
 
   const undoManager = new Y.UndoManager(objects, {
