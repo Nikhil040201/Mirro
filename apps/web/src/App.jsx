@@ -29,6 +29,12 @@ const SEED_OBJECTS = [
 
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 
+const API_BASE_URL = (() => {
+  const raw = String(import.meta.env.VITE_API_URL || '').trim();
+  const match = raw.match(/https?:\/\/[^\s)\]]+/i);
+  return (match ? match[0] : '').replace(/\/$/, '');
+})();
+
 export default function App() {
   const [boardId, setBoardId] = useState('board_demo');
   const [role, setRole] = useState('owner');
@@ -356,6 +362,7 @@ export default function App() {
       const res = await triggerAiAction(boardId, activeToken, action, {
         objects,
         prompt: diagramPrompt,
+        apiBaseUrl: API_BASE_URL,
       });
       setAiStatus(`${res.status || 'queued'} (${action})`);
     } catch (err) {
@@ -405,12 +412,12 @@ export default function App() {
 
   const handleEvalSession = async () => {
     try {
-      const session = await createEvalSession();
+      const session = await createEvalSession(API_BASE_URL);
       setBoardId(session.board_id);
       setTokens(session);
       setSelectedId(null);
       setEditingId(null);
-      const data = await fetchObjects(session.board_id, session.owner_token);
+      const data = await fetchObjects(session.board_id, session.owner_token, API_BASE_URL);
       if (Array.isArray(data.objects)) setObjects(data.objects);
       setAiStatus('Eval session created');
     } catch (err) {
