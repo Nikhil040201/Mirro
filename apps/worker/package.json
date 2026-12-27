@@ -1,0 +1,15 @@
+{
+  "name": "worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node src/index.js"
+  },
+  "dependencies": {
+    "@google/genai": "^1.0.0",
+    "bullmq": "^5.28.0",
+    "ioredis": "^5.4.1",
+    "pg": "^8.13.1",
+    "yjs": "^13.6.20"
+  }
+}

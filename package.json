@@ -1,0 +1,10 @@
+{
+    "name": "mirro",
+    "private": true,
+    "workspaces": ["apps/*", "packages/*"],
+    "scripts": {
+      "dev:web": "npm --workspace=apps/web run dev",
+      "dev:server": "npm --workspace=apps/server run dev",
+      "dev:worker": "npm --workspace=apps/worker run dev"
+    }
+  }
