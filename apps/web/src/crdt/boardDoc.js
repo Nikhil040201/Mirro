@@ -10,8 +10,11 @@ export function createBoardCrdt(boardId, token) {
   const indexeddb = new IndexeddbPersistence(`mirro-${boardId}`, ydoc);
 
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  // Match server's exact /ws path (y-websocket appends /<roomName> to serverUrl)
-  const wsUrl = `${protocol}//${window.location.host}/ws`;
+  // Use VITE_WS_URL in production (Render), fall back to current host locally
+  const wsUrl = (
+    import.meta.env.VITE_WS_URL || `${protocol}//${window.location.host}/ws`
+  ).replace(/\/$/, '');
+
   const params = { room: boardId };
   if (token) params.token = token;
 
