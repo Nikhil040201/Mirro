@@ -204,9 +204,14 @@ app.post('/api/internal/boards/:board_id/ai-apply', (req, res) => {
   res.json({ ok: true });
 });
 
-const server = app.listen(PORT, () =>
-  console.log(`[server] Listening on http://localhost:${PORT} (redis=${REDIS_URL ? 'on' : 'off'})`)
-);
+const server = app.listen(PORT, '0.0.0.0', () => {
+  console.log(`[server] Listening on port ${PORT} (redis=${REDIS_URL ? 'on' : 'off'})`);
+  if (process.env.RUN_WORKER !== 'false') {
+    import('../../worker/src/index.js').catch((err) => {
+      console.error('[server] Failed to start embedded worker:', err);
+    });
+  }
+});
 server.on('clientError', (err, socket) => {
   if (err?.code !== 'ECONNRESET' && socket?.writable) {
     socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');

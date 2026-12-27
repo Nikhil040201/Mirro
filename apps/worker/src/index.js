@@ -30,7 +30,7 @@ if (fs.existsSync(rootEnvPath)) {
 
 const REDIS_URL = (process.env.REDIS_URL || '').trim();
 console.log('[redis-host]', REDIS_URL ? new URL(REDIS_URL).hostname : 'none');
-const SERVER_URL = process.env.SERVER_URL || `http://localhost:${process.env.PORT || 4000}`;
+const SERVER_URL = process.env.SERVER_URL || `http://127.0.0.1:${process.env.PORT || 4000}`;
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
 
 if (!REDIS_URL) {
