@@ -51,21 +51,64 @@ function getNodeCenter(obj) {
   };
 }
 
+function rectsOverlap(a, b, pad = 16) {
+  const ax1 = (a.x ?? 0) - pad;
+  const ay1 = (a.y ?? 0) - pad;
+  const ax2 = (a.x ?? 0) + (a.w ?? 160) + pad;
+  const ay2 = (a.y ?? 0) + (a.h ?? 80) + pad;
+
+  const bx1 = b.x ?? 0;
+  const by1 = b.y ?? 0;
+  const bx2 = (b.x ?? 0) + (b.w ?? 160);
+  const by2 = (b.y ?? 0) + (b.h ?? 80);
+
+  return ax1 < bx2 && ax2 > bx1 && ay1 < by2 && ay2 > by1;
+}
+
+function findFreeSlot(candidate, occupiedBoxes, preferredBand = 'below') {
+  const w = candidate.w ?? 180;
+  const h = candidate.h ?? 90;
+
+  let maxRight = 80;
+  let maxBottom = 80;
+  occupiedBoxes.forEach((box) => {
+    if (box.type === 'frame') return;
+    maxRight = Math.max(maxRight, (box.x ?? 0) + (box.w ?? 160));
+    maxBottom = Math.max(maxBottom, (box.y ?? 0) + (box.h ?? 80));
+  });
+
+  const startX = preferredBand === 'right' ? maxRight + 56 : Math.max(80, candidate.x ?? 80);
+  const startY = preferredBand === 'right' ? 80 : maxBottom + 56;
+
+  const test = { x: startX, y: startY, w, h };
+  let guard = 0;
+  while (occupiedBoxes.some((box) => box.type !== 'frame' && rectsOverlap(test, box, 20)) && guard < 80) {
+    test.x += w + 36;
+    if (test.x > 1400) {
+      test.x = 80;
+      test.y += h + 48;
+    }
+    guard += 1;
+  }
+  return { x: Math.round(test.x), y: Math.round(test.y) };
+}
+
 export default function App() {
   const [boardId, setBoardId] = useState('board_demo');
   const [role, setRole] = useState('owner');
   const [tokens, setTokens] = useState({});
   const [objects, setObjects] = useState([]);
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedIds, setSelectedIds] = useState([]);
   const [connectMode, setConnectMode] = useState(false);
   const [connectFromId, setConnectFromId] = useState(null);
-  const [arrowMode, setArrowMode] = useState('arrow'); // 'arrow' | 'line'
+  const [arrowMode, setArrowMode] = useState('arrow');
   const [editingId, setEditingId] = useState(null);
   const [draftText, setDraftText] = useState('');
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
   const [spacePanning, setSpacePanning] = useState(false);
   const [interaction, setInteraction] = useState(null);
+  const [marqueeBox, setMarqueeBox] = useState(null);
   const [comments, setComments] = useState([
     { id: 'c1', objectId: 'n1', author: 'Aarav', text: '@Nikhil check index on orders(user_id)' },
   ]);
@@ -79,6 +122,7 @@ export default function App() {
   const [errors, setErrors] = useState([]);
 
   const crdtRef = useRef(null);
+  const canvasRef = useRef(null);
   const canEdit = role === 'owner' || role === 'editor';
   const canComment = canEdit || role === 'commenter';
   const activeToken = useMemo(() => tokens[`${role}_token`] || '', [tokens, role]);
@@ -95,14 +139,51 @@ export default function App() {
     setErrors((prev) => [entry, ...prev].slice(0, 25));
   }, []);
 
+  // Merge AI objects WITHOUT moving existing items or overlapping existing/new nodes
   const applyServerObjects = useCallback((nextObjects) => {
     if (!Array.isArray(nextObjects) || !crdtRef.current) return;
-    crdtRef.current.ydoc.transact(() => {
-      nextObjects.forEach((obj) => {
-        if (obj?.id) crdtRef.current.yObjects.set(obj.id, obj);
+    const { ydoc, yObjects } = crdtRef.current;
+
+    ydoc.transact(() => {
+      const occupied = Array.from(yObjects.values()).filter((o) => o && o.type !== 'connector');
+      const idRemap = new Map();
+
+      const incomingNodes = nextObjects.filter((o) => o && o.type !== 'connector');
+      const incomingConnectors = nextObjects.filter((o) => o && o.type === 'connector');
+
+      incomingNodes.forEach((obj) => {
+        if (!obj?.id) return;
+        const existing = yObjects.get(obj.id);
+        if (existing) {
+          // Preserve existing position; only fill missing text/size if absent
+          yObjects.set(obj.id, {
+            ...existing,
+            text: obj.text ?? existing.text,
+            w: existing.w ?? obj.w,
+            h: existing.h ?? obj.h,
+          });
+          idRemap.set(obj.id, obj.id);
+          return;
+        }
+
+        const band = obj.type === 'sticky' ? 'right' : 'below';
+        const slot = findFreeSlot(obj, occupied, band);
+        const placed = { ...obj, x: slot.x, y: slot.y };
+        yObjects.set(placed.id, placed);
+        occupied.push(placed);
+        idRemap.set(obj.id, placed.id);
+      });
+
+      incomingConnectors.forEach((conn) => {
+        const fromId = idRemap.get(conn.fromId) || conn.fromId;
+        const toId = idRemap.get(conn.toId) || conn.toId;
+        if (fromId && toId && yObjects.has(fromId) && yObjects.has(toId)) {
+          yObjects.set(conn.id, { ...conn, fromId, toId });
+        }
       });
     }, 'ai-facilitator');
-    setObjects(Array.from(crdtRef.current.yObjects.values()));
+
+    setObjects(Array.from(yObjects.values()));
   }, []);
 
   useEffect(() => {
@@ -140,25 +221,10 @@ export default function App() {
       if (!cancelled) setSyncStatus(evt.status);
     };
 
-    // const rawWs = provider.ws;
-    // const handleWsMessage = (event) => {
-    //   if (cancelled || typeof event.data !== 'string') return;
-    //   try {
-    //     const msg = JSON.parse(event.data);
-    //     if (msg?.type === 'ai_done' && Array.isArray(msg.objects)) {
-    //       applyServerObjects(msg.objects);
-    //       setAiStatus(`completed (${msg.action || 'ai'})`);
-    //     }
-    //   } catch {
-    //     // Ignore binary Yjs sync frames
-    //   }
-    // };
-
     yObjects.observe(syncFromYjs);
     yComments.observe(syncFromYjs);
     provider.on('status', handleWsStatus);
     provider.on('connection-error', handleWsError);
-    //rawWs?.addEventListener('message', handleWsMessage);
 
     indexeddb.whenSynced
       .then(() => {
@@ -174,7 +240,6 @@ export default function App() {
 
     return () => {
       cancelled = true;
-      //rawWs?.removeEventListener('message', handleWsMessage);
       yObjects.unobserve(syncFromYjs);
       yComments.unobserve(syncFromYjs);
       provider.off('status', handleWsStatus);
@@ -182,7 +247,7 @@ export default function App() {
       provider.destroy();
       ydoc.destroy();
     };
-  }, [boardId, activeToken, recordError, applyServerObjects]);
+  }, [boardId, activeToken, recordError]);
 
   const mutateObjects = useCallback(
     (fn, origin = 'local') => {
@@ -199,21 +264,23 @@ export default function App() {
     [canEdit, recordError]
   );
 
-  const deleteObjectById = useCallback(
-    (targetId) => {
-      if (!canEdit || !targetId) return;
+  const deleteSelectedIds = useCallback(
+    (idsToDelete) => {
+      if (!canEdit || !idsToDelete?.length) return;
+      const idSet = new Set(idsToDelete);
       mutateObjects((map) => {
-        map.delete(targetId);
         for (const [k, v] of map.entries()) {
-          if (v?.type === 'connector' && (v.fromId === targetId || v.toId === targetId)) {
+          if (idSet.has(k)) {
+            map.delete(k);
+          } else if (v?.type === 'connector' && (idSet.has(v.fromId) || idSet.has(v.toId))) {
             map.delete(k);
           }
         }
       });
-      if (selectedId === targetId) setSelectedId(null);
-      if (connectFromId === targetId) setConnectFromId(null);
+      setSelectedIds((prev) => prev.filter((id) => !idSet.has(id)));
+      if (connectFromId && idSet.has(connectFromId)) setConnectFromId(null);
     },
-    [canEdit, mutateObjects, selectedId, connectFromId]
+    [canEdit, mutateObjects, connectFromId]
   );
 
   const handleUndo = useCallback(() => {
@@ -245,9 +312,10 @@ export default function App() {
       } else if (e.key === 'Escape') {
         setConnectMode(false);
         setConnectFromId(null);
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId && canEdit) {
+        setSelectedIds([]);
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.length && canEdit) {
         e.preventDefault();
-        deleteObjectById(selectedId);
+        deleteSelectedIds(selectedIds);
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
@@ -266,22 +334,28 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [editingId, selectedId, canEdit, deleteObjectById, handleUndo, handleRedo]);
+  }, [editingId, selectedIds, canEdit, deleteSelectedIds, handleUndo, handleRedo]);
 
   const addShape = (type) => {
     if (!canEdit) return;
-    const id = `obj_${Date.now().toString(36)}`;
+    const id = `obj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+    const occupied = objects.filter((o) => o && o.type !== 'connector');
+    const dims = {
+      w: type === 'frame' ? 380 : 195,
+      h: type === 'frame' ? 230 : 115,
+    };
+    const slot = findFreeSlot({ x: 120, y: 120, ...dims, type }, occupied, 'below');
     const next = {
       id,
       type,
-      x: 160 + ((objects.length * 36) % 380),
-      y: 160 + ((objects.length * 28) % 240),
-      w: type === 'frame' ? 380 : 195,
-      h: type === 'frame' ? 230 : 115,
+      x: slot.x,
+      y: slot.y,
+      w: dims.w,
+      h: dims.h,
       text: type === 'sticky' ? 'New sticky note' : type.toUpperCase(),
     };
     mutateObjects((map) => map.set(id, next));
-    setSelectedId(id);
+    setSelectedIds([id]);
   };
 
   const addConnector = (fromId, toId) => {
@@ -298,7 +372,7 @@ export default function App() {
         }),
       'connector'
     );
-    setSelectedId(id);
+    setSelectedIds([id]);
   };
 
   const clearBoard = () => {
@@ -307,7 +381,7 @@ export default function App() {
       crdtRef.current.yObjects.clear();
     }, 'local');
     setObjects([]);
-    setSelectedId(null);
+    setSelectedIds([]);
     setConnectFromId(null);
     setEditingId(null);
     setAiStatus('Board cleared');
@@ -316,7 +390,7 @@ export default function App() {
   const startEditing = (obj) => {
     if (!canEdit || obj.type === 'connector') return;
     setInteraction(null);
-    setSelectedId(obj.id);
+    setSelectedIds([obj.id]);
     setEditingId(obj.id);
     setDraftText(obj.text || '');
   };
@@ -328,6 +402,16 @@ export default function App() {
       if (curr) map.set(id, { ...curr, text: draftText });
     });
     setEditingId(null);
+  };
+
+  const toCanvasCoords = (clientX, clientY) => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const lx = clientX - (rect?.left || 0);
+    const ly = clientY - (rect?.top || 0);
+    return {
+      x: (lx - pan.x) / zoom,
+      y: (ly - pan.y) / zoom,
+    };
   };
 
   const handleCanvasPointerDown = (e) => {
@@ -346,8 +430,20 @@ export default function App() {
       });
       return;
     }
-    setSelectedId(null);
+    const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+    if (!additive) setSelectedIds([]);
     setEditingId(null);
+
+    const pt = toCanvasCoords(e.clientX, e.clientY);
+    const box = { x: pt.x, y: pt.y, w: 0, h: 0 };
+    setMarqueeBox(box);
+    setInteraction({
+      mode: 'marquee',
+      startX: pt.x,
+      startY: pt.y,
+      additive,
+      baseIds: additive ? selectedIds : [],
+    });
   };
 
   const handleObjectPointerDown = (e, obj) => {
@@ -357,7 +453,7 @@ export default function App() {
     if (connectMode && canEdit) {
       if (!connectFromId) {
         setConnectFromId(obj.id);
-        setSelectedId(obj.id);
+        setSelectedIds([obj.id]);
       } else {
         addConnector(connectFromId, obj.id);
         setConnectFromId(null);
@@ -366,23 +462,36 @@ export default function App() {
       return;
     }
 
-    setSelectedId(obj.id);
+    const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+    let nextSelected = selectedIds;
+    if (additive) {
+      nextSelected = selectedIds.includes(obj.id)
+        ? selectedIds.filter((id) => id !== obj.id)
+        : [...selectedIds, obj.id];
+      setSelectedIds(nextSelected);
+    } else if (!selectedIds.includes(obj.id)) {
+      nextSelected = [obj.id];
+      setSelectedIds(nextSelected);
+    }
+
     if (!canEdit) return;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    const origins = new Map();
+    nextSelected.forEach((id) => {
+      const target = objects.find((o) => o.id === id && o.type !== 'connector');
+      if (target) origins.set(id, { x: target.x ?? 0, y: target.y ?? 0 });
+    });
+
     setInteraction({
       mode: 'move',
-      id: obj.id,
       startX: e.clientX,
       startY: e.clientY,
-      origX: obj.x,
-      origY: obj.y,
+      origins,
     });
   };
 
   const handleResizePointerDown = (e, obj, handle) => {
     e.stopPropagation();
     if (!canEdit) return;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
     setInteraction({
       mode: 'resize',
       id: obj.id,
@@ -406,19 +515,40 @@ export default function App() {
       return;
     }
 
+    if (interaction.mode === 'marquee') {
+      const pt = toCanvasCoords(e.clientX, e.clientY);
+      const x1 = Math.min(interaction.startX, pt.x);
+      const y1 = Math.min(interaction.startY, pt.y);
+      const x2 = Math.max(interaction.startX, pt.x);
+      const y2 = Math.max(interaction.startY, pt.y);
+      setMarqueeBox({ x: x1, y: y1, w: x2 - x1, h: y2 - y1 });
+
+      const hits = objects
+        .filter((o) => o && o.type !== 'connector')
+        .filter((o) => rectsOverlap({ x: x1, y: y1, w: x2 - x1, h: y2 - y1 }, o, 0))
+        .map((o) => o.id);
+
+      setSelectedIds(
+        interaction.additive ? Array.from(new Set([...interaction.baseIds, ...hits])) : hits
+      );
+      return;
+    }
+
     const dx = (e.clientX - interaction.startX) / zoom;
     const dy = (e.clientY - interaction.startY) / zoom;
 
     if (interaction.mode === 'move') {
       mutateObjects((map) => {
-        const curr = map.get(interaction.id);
-        if (!curr) return;
-        map.set(interaction.id, {
-          ...curr,
-          x: Math.round(interaction.origX + dx),
-          y: Math.round(interaction.origY + dy),
+        interaction.origins.forEach((orig, id) => {
+          const curr = map.get(id);
+          if (!curr) return;
+          map.set(id, {
+            ...curr,
+            x: Math.round(orig.x + dx),
+            y: Math.round(orig.y + dy),
+          });
         });
-      });
+      }, 'drag');
       return;
     }
 
@@ -454,70 +584,72 @@ export default function App() {
     }
   };
 
-  const handlePointerUp = () => setInteraction(null);
+  const handlePointerUp = () => {
+    setInteraction(null);
+    setMarqueeBox(null);
+  };
 
   const applyLocalAiFallback = useCallback(
     (action, promptText) => {
-      mutateObjects((map) => {
-        if (action === 'cluster') {
-          const id = `frame_${Date.now()}`;
-          map.set(id, {
-            id,
-            type: 'frame',
-            x: 80,
-            y: 70,
-            w: 560,
-            h: 270,
-            text: 'AI Cluster: Performance & Caching',
-          });
-        } else if (action === 'diagram') {
-          const base = Date.now();
-          const parsedNodes = String(promptText || '')
-            .split(/->|→|,/)
-            .map((part) => part.trim())
-            .filter(Boolean)
-            .slice(0, 5);
-          const labels = parsedNodes.length >= 2 ? parsedNodes : ['Client', 'API Gateway', 'Cache/DB'];
+      const base = Date.now();
+      const generated = [];
 
-          const ids = labels.map((label, idx) => {
-            const id = `node_${base}_${idx}`;
-            map.set(id, {
-              id,
-              type: 'rect',
-              x: 120 + idx * 200,
-              y: 380,
-              w: 165,
-              h: 80,
-              text: label,
-            });
-            return id;
-          });
+      if (action === 'cluster') {
+        generated.push({
+          id: `frame_${base}`,
+          type: 'frame',
+          x: 80,
+          y: 420,
+          w: 560,
+          h: 250,
+          text: 'AI Cluster: Performance & Caching',
+        });
+      } else if (action === 'diagram') {
+        const parsedNodes = String(promptText || '')
+          .split(/->|→|,/)
+          .map((part) => part.trim())
+          .filter(Boolean)
+          .slice(0, 5);
+        const labels = parsedNodes.length >= 2 ? parsedNodes : ['Client', 'API Gateway', 'Cache/DB'];
 
-          for (let i = 0; i < ids.length - 1; i += 1) {
-            const cid = `conn_${base}_${i}`;
-            map.set(cid, {
-              id: cid,
-              type: 'connector',
-              fromId: ids[i],
-              toId: ids[i + 1],
-              directed: true,
-            });
-          }
-        } else {
-          const id = `sum_${Date.now()}`;
-          map.set(id, {
+        const ids = labels.map((label, idx) => {
+          const id = `node_${base}_${idx}`;
+          generated.push({
             id,
-            type: 'sticky',
-            x: 680,
-            y: 120,
-            w: 250,
-            h: 160,
-            text: 'Summary: Profile checkout SQL & add Redis TTL.',
+            type: 'rect',
+            x: 120 + idx * 215,
+            y: 420,
+            w: 170,
+            h: 80,
+            text: label,
+          });
+          return id;
+        });
+
+        for (let i = 0; i < ids.length - 1; i += 1) {
+          generated.push({
+            id: `conn_${base}_${i}`,
+            type: 'connector',
+            fromId: ids[i],
+            toId: ids[i + 1],
+            directed: true,
           });
         }
-      }, 'ai-facilitator');
+      } else {
+        generated.push({
+          id: `sum_${base}`,
+          type: 'sticky',
+          x: 680,
+          y: 120,
+          w: 250,
+          h: 160,
+          text: 'Summary: Profile checkout SQL & add Redis TTL.',
+        });
+      }
+
+      applyServerObjects(generated);
     },
-    [mutateObjects]
+    [applyServerObjects]
   );
 
   const runAi = async (action) => {
@@ -529,8 +661,9 @@ export default function App() {
     const timeoutId = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
 
     try {
+      const selectedObjects = objects.filter((o) => selectedIds.includes(o.id));
       const res = await triggerAiAction(boardId, activeToken, action, {
-        objects,
+        objects: selectedObjects.length ? selectedObjects : objects,
         prompt: diagramPrompt,
         apiBaseUrl: API_BASE_URL,
         signal: controller.signal,
@@ -589,7 +722,7 @@ export default function App() {
       const session = await createEvalSession(API_BASE_URL);
       setBoardId(session.board_id);
       setTokens(session);
-      setSelectedId(null);
+      setSelectedIds([]);
       setConnectFromId(null);
       setEditingId(null);
       const data = await fetchObjects(session.board_id, session.owner_token, API_BASE_URL);
@@ -606,7 +739,7 @@ export default function App() {
     if (!canComment || !commentText.trim()) return;
     const item = {
       id: `c_${Date.now()}`,
-      objectId: selectedId || 'n1',
+      objectId: selectedIds[0] || 'n1',
       author: role,
       text: commentText.trim(),
     };
@@ -644,8 +777,8 @@ export default function App() {
   }, [nodeObjects]);
 
   const selectedObj = useMemo(
-    () => objects.find((o) => o.id === selectedId) || null,
-    [objects, selectedId]
+    () => (selectedIds.length === 1 ? objects.find((o) => o.id === selectedIds[0]) || null : null),
+    [objects, selectedIds]
   );
 
   const syncClass =
@@ -662,6 +795,7 @@ export default function App() {
         </div>
         <span className="pill">{boardId}</span>
         <span className={`pill ${syncClass}`}>sync: {syncStatus}</span>
+        {selectedIds.length > 1 && <span className="pill">{selectedIds.length} selected</span>}
         {errors.length > 0 && (
           <button className="pill err" onClick={() => setPanel('errors')}>
             <AlertTriangle size={13} /> {errors.length} error{errors.length > 1 ? 's' : ''}
@@ -737,14 +871,15 @@ export default function App() {
           <button
             className="tool-btn"
             title="Delete (Del)"
-            disabled={!canEdit || !selectedId}
-            onClick={() => deleteObjectById(selectedId)}
+            disabled={!canEdit || !selectedIds.length}
+            onClick={() => deleteSelectedIds(selectedIds)}
           >
             <Trash2 size={18} />
           </button>
         </aside>
 
         <main
+          ref={canvasRef}
           className="canvas-wrap"
           style={{
             cursor: interaction?.mode === 'pan'
@@ -795,7 +930,7 @@ export default function App() {
                 if (!from || !to) return null;
                 const p1 = getNodeCenter(from);
                 const p2 = getNodeCenter(to);
-                const isSelected = selectedId === conn.id;
+                const isSelected = selectedIds.includes(conn.id);
                 return (
                   <line
                     key={conn.id}
@@ -808,7 +943,13 @@ export default function App() {
                     markerEnd={conn.directed !== false ? 'url(#mirro-arrow-head)' : undefined}
                     onPointerDown={(e) => {
                       e.stopPropagation();
-                      setSelectedId(conn.id);
+                      setSelectedIds((prev) =>
+                        e.shiftKey || e.metaKey || e.ctrlKey
+                          ? prev.includes(conn.id)
+                            ? prev.filter((id) => id !== conn.id)
+                            : [...prev, conn.id]
+                          : [conn.id]
+                      );
                     }}
                     style={{
                       color: isSelected ? '#dc2626' : '#2563eb',
@@ -821,7 +962,7 @@ export default function App() {
             </svg>
 
             {nodeObjects.map((obj) => {
-              const isSelected = selectedId === obj.id;
+              const isSelected = selectedIds.includes(obj.id);
               const isSource = connectFromId === obj.id;
               const isEditing = editingId === obj.id;
 
@@ -865,7 +1006,7 @@ export default function App() {
                     <div className="obj-text">{obj.text}</div>
                   )}
 
-                  {isSelected && canEdit && !isEditing && !connectMode &&
+                  {isSelected && selectedIds.length === 1 && canEdit && !isEditing && !connectMode &&
                     HANDLES.map((h) => (
                       <div
                         key={h}
@@ -876,6 +1017,22 @@ export default function App() {
                 </div>
               );
             })}
+
+            {marqueeBox && (
+              <div
+                style={{
+                  position: 'absolute',
+                  left: marqueeBox.x,
+                  top: marqueeBox.y,
+                  width: marqueeBox.w,
+                  height: marqueeBox.h,
+                  border: '1px dashed var(--accent, #2563eb)',
+                  background: 'rgba(37, 99, 235, 0.12)',
+                  pointerEvents: 'none',
+                  zIndex: 5,
+                }}
+              />
+            )}
           </div>
 
           <div className="zoom-dock" onPointerDown={(e) => e.stopPropagation()}>
