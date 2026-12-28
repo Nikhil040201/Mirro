@@ -51,7 +51,7 @@ function getNodeCenter(obj) {
   };
 }
 
-function rectsOverlap(a, b, pad = 16) {
+function rectsOverlap(a, b, pad = 14) {
   const ax1 = (a.x ?? 0) - pad;
   const ay1 = (a.y ?? 0) - pad;
   const ax2 = (a.x ?? 0) + (a.w ?? 160) + pad;
@@ -65,32 +65,150 @@ function rectsOverlap(a, b, pad = 16) {
   return ax1 < bx2 && ax2 > bx1 && ay1 < by2 && ay2 > by1;
 }
 
-function findFreeSlot(candidate, occupiedBoxes, preferredBand = 'below') {
-  const w = candidate.w ?? 180;
-  const h = candidate.h ?? 90;
+function getViewportBounds(canvasEl, pan, zoom, margin = 28) {
+  const vw = Math.max(480, canvasEl?.clientWidth || 1000);
+  const vh = Math.max(360, canvasEl?.clientHeight || 680);
+  const safeZoom = zoom || 1;
+  const left = (-pan.x) / safeZoom + margin;
+  const top = (-pan.y) / safeZoom + margin;
+  const width = Math.max(320, vw / safeZoom - margin * 2);
+  const height = Math.max(240, vh / safeZoom - margin * 2);
+  return { left, top, right: left + width, bottom: top + height, width, height };
+}
 
-  let maxRight = 80;
-  let maxBottom = 80;
-  occupiedBoxes.forEach((box) => {
-    if (box.type === 'frame') return;
-    maxRight = Math.max(maxRight, (box.x ?? 0) + (box.w ?? 160));
-    maxBottom = Math.max(maxBottom, (box.y ?? 0) + (box.h ?? 80));
+function findNonOverlappingInBounds(item, bounds, occupied, preferredPos = null) {
+  const w = Math.min(item.w ?? 180, Math.max(120, bounds.width - 16));
+  const h = Math.min(item.h ?? 90, Math.max(64, bounds.height - 16));
+  const stepX = 36;
+  const stepY = 36;
+
+  const candidates = [];
+  if (preferredPos) {
+    candidates.push({
+      x: Math.min(Math.max(preferredPos.x, bounds.left), Math.max(bounds.left, bounds.right - w)),
+      y: Math.min(Math.max(preferredPos.y, bounds.top), Math.max(bounds.top, bounds.bottom - h)),
+    });
+  }
+
+  for (let y = bounds.top; y <= Math.max(bounds.top, bounds.bottom - h); y += stepY) {
+    for (let x = bounds.left; x <= Math.max(bounds.left, bounds.right - w); x += stepX) {
+      candidates.push({ x, y });
+    }
+  }
+
+  for (const cand of candidates) {
+    const test = { x: cand.x, y: cand.y, w, h };
+    const hit = occupied.some((box) => box.type !== 'frame' && rectsOverlap(test, box, 12));
+    if (!hit) {
+      return { x: Math.round(test.x), y: Math.round(test.y), w: Math.round(w), h: Math.round(h) };
+    }
+  }
+
+  // Fallback: slight shift inside viewport even if dense
+  const base = preferredPos || { x: bounds.left + 16, y: bounds.top + 16 };
+  return {
+    x: Math.round(Math.min(Math.max(base.x + 24, bounds.left), Math.max(bounds.left, bounds.right - w))),
+    y: Math.round(Math.min(Math.max(base.y + 24, bounds.top), Math.max(bounds.top, bounds.bottom - h))),
+    w: Math.round(w),
+    h: Math.round(h),
+  };
+}
+
+function placeAiBatchInViewport(incomingNodes, occupied, bounds) {
+  const placedNodes = [];
+  const idRemap = new Map();
+  const nonFrames = incomingNodes.filter((o) => o.type !== 'frame');
+  const frames = incomingNodes.filter((o) => o.type === 'frame');
+
+  // 1. Place diagram/flow nodes as a contiguous row inside the visible viewport
+  if (nonFrames.length > 1) {
+    const gap = 24;
+    const rawW = nonFrames[0]?.w ?? 165;
+    const rawH = nonFrames[0]?.h ?? 78;
+    const nodeW = Math.min(rawW, Math.max(110, Math.floor((bounds.width - gap * (nonFrames.length - 1)) / nonFrames.length)));
+    const nodeH = Math.min(rawH, 92);
+    const rowW = nonFrames.length * nodeW + (nonFrames.length - 1) * gap;
+
+    const rowYOffsets = [
+      bounds.bottom - nodeH - 12,
+      bounds.top + 12,
+      bounds.top + Math.max(12, (bounds.height - nodeH) * 0.5),
+    ];
+
+    let chosenRow = null;
+    for (const ry of rowYOffsets) {
+      const startX = bounds.left + Math.max(0, (bounds.width - rowW) * 0.25);
+      const rowRects = nonFrames.map((_, i) => ({
+        x: startX + i * (nodeW + gap),
+        y: ry,
+        w: nodeW,
+        h: nodeH,
+      }));
+      const overlaps = rowRects.some((r) => occupied.some((box) => box.type !== 'frame' && rectsOverlap(r, box, 10)));
+      if (!overlaps) {
+        chosenRow = rowRects;
+        break;
+      }
+    }
+
+    if (chosenRow) {
+      nonFrames.forEach((node, i) => {
+        const placed = {
+          ...node,
+          x: Math.round(chosenRow[i].x),
+          y: Math.round(chosenRow[i].y),
+          w: nodeW,
+          h: nodeH,
+        };
+        placedNodes.push(placed);
+        occupied.push(placed);
+        idRemap.set(node.id, placed.id);
+      });
+    } else {
+      nonFrames.forEach((node, i) => {
+        const slot = findNonOverlappingInBounds(
+          { ...node, w: nodeW, h: nodeH },
+          bounds,
+          occupied,
+          { x: bounds.left + i * (nodeW + gap), y: bounds.bottom - nodeH - 16 }
+        );
+        const placed = { ...node, ...slot };
+        placedNodes.push(placed);
+        occupied.push(placed);
+        idRemap.set(node.id, placed.id);
+      });
+    }
+  } else {
+    // 2. Single cluster / summary item: slight shift inside viewport without overlapping
+    nonFrames.forEach((node, i) => {
+      const pref = {
+        x: bounds.right - (node.w ?? 250) - 16,
+        y: bounds.top + 16 + i * 28,
+      };
+      const slot = findNonOverlappingInBounds(node, bounds, occupied, pref);
+      const placed = { ...node, ...slot };
+      placedNodes.push(placed);
+      occupied.push(placed);
+      idRemap.set(node.id, placed.id);
+    });
+  }
+
+  // 3. Frames: fit inside viewport with slight shift, never covering existing non-frames if avoidable
+  frames.forEach((frame, i) => {
+    const fw = Math.min(frame.w ?? 420, Math.max(220, bounds.width - 24));
+    const fh = Math.min(frame.h ?? 210, Math.max(140, bounds.height - 24));
+    const slot = findNonOverlappingInBounds(
+      { ...frame, w: fw, h: fh },
+      bounds,
+      occupied,
+      { x: bounds.left + 16 + i * 28, y: bounds.top + 16 + i * 28 }
+    );
+    const placed = { ...frame, ...slot };
+    placedNodes.push(placed);
+    idRemap.set(frame.id, placed.id);
   });
 
-  const startX = preferredBand === 'right' ? maxRight + 56 : Math.max(80, candidate.x ?? 80);
-  const startY = preferredBand === 'right' ? 80 : maxBottom + 56;
-
-  const test = { x: startX, y: startY, w, h };
-  let guard = 0;
-  while (occupiedBoxes.some((box) => box.type !== 'frame' && rectsOverlap(test, box, 20)) && guard < 80) {
-    test.x += w + 36;
-    if (test.x > 1400) {
-      test.x = 80;
-      test.y += h + 48;
-    }
-    guard += 1;
-  }
-  return { x: Math.round(test.x), y: Math.round(test.y) };
+  return { placedNodes, idRemap };
 }
 
 export default function App() {
@@ -123,6 +241,9 @@ export default function App() {
 
   const crdtRef = useRef(null);
   const canvasRef = useRef(null);
+  const viewRef = useRef({ pan: { x: 0, y: 0 }, zoom: 1 });
+  viewRef.current = { pan, zoom };
+
   const canEdit = role === 'owner' || role === 'editor';
   const canComment = canEdit || role === 'commenter';
   const activeToken = useMemo(() => tokens[`${role}_token`] || '', [tokens, role]);
@@ -139,23 +260,25 @@ export default function App() {
     setErrors((prev) => [entry, ...prev].slice(0, 25));
   }, []);
 
-  // Merge AI objects WITHOUT moving existing items or overlapping existing/new nodes
   const applyServerObjects = useCallback((nextObjects) => {
     if (!Array.isArray(nextObjects) || !crdtRef.current) return;
     const { ydoc, yObjects } = crdtRef.current;
+    const bounds = getViewportBounds(canvasRef.current, viewRef.current.pan, viewRef.current.zoom);
 
     ydoc.transact(() => {
-      const occupied = Array.from(yObjects.values()).filter((o) => o && o.type !== 'connector');
-      const idRemap = new Map();
+      const existingAll = Array.from(yObjects.values());
+      const occupied = existingAll.filter((o) => o && o.type !== 'connector');
 
       const incomingNodes = nextObjects.filter((o) => o && o.type !== 'connector');
       const incomingConnectors = nextObjects.filter((o) => o && o.type === 'connector');
+
+      const newNodes = [];
+      const idRemap = new Map();
 
       incomingNodes.forEach((obj) => {
         if (!obj?.id) return;
         const existing = yObjects.get(obj.id);
         if (existing) {
-          // Preserve existing position; only fill missing text/size if absent
           yObjects.set(obj.id, {
             ...existing,
             text: obj.text ?? existing.text,
@@ -163,16 +286,16 @@ export default function App() {
             h: existing.h ?? obj.h,
           });
           idRemap.set(obj.id, obj.id);
-          return;
+        } else {
+          newNodes.push(obj);
         }
-
-        const band = obj.type === 'sticky' ? 'right' : 'below';
-        const slot = findFreeSlot(obj, occupied, band);
-        const placed = { ...obj, x: slot.x, y: slot.y };
-        yObjects.set(placed.id, placed);
-        occupied.push(placed);
-        idRemap.set(obj.id, placed.id);
       });
+
+      if (newNodes.length > 0) {
+        const { placedNodes, idRemap: batchMap } = placeAiBatchInViewport(newNodes, occupied, bounds);
+        placedNodes.forEach((placed) => yObjects.set(placed.id, placed));
+        batchMap.forEach((v, k) => idRemap.set(k, v));
+      }
 
       incomingConnectors.forEach((conn) => {
         const fromId = idRemap.get(conn.fromId) || conn.fromId;
@@ -340,18 +463,22 @@ export default function App() {
     if (!canEdit) return;
     const id = `obj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
     const occupied = objects.filter((o) => o && o.type !== 'connector');
+    const bounds = getViewportBounds(canvasRef.current, pan, zoom);
     const dims = {
       w: type === 'frame' ? 380 : 195,
       h: type === 'frame' ? 230 : 115,
     };
-    const slot = findFreeSlot({ x: 120, y: 120, ...dims, type }, occupied, 'below');
+    const slot = findNonOverlappingInBounds({ type, ...dims }, bounds, occupied, {
+      x: bounds.left + 20,
+      y: bounds.top + 20,
+    });
     const next = {
       id,
       type,
       x: slot.x,
       y: slot.y,
-      w: dims.w,
-      h: dims.h,
+      w: slot.w,
+      h: slot.h,
       text: type === 'sticky' ? 'New sticky note' : type.toUpperCase(),
     };
     mutateObjects((map) => map.set(id, next));
@@ -435,8 +562,7 @@ export default function App() {
     setEditingId(null);
 
     const pt = toCanvasCoords(e.clientX, e.clientY);
-    const box = { x: pt.x, y: pt.y, w: 0, h: 0 };
-    setMarqueeBox(box);
+    setMarqueeBox({ x: pt.x, y: pt.y, w: 0, h: 0 });
     setInteraction({
       mode: 'marquee',
       startX: pt.x,
@@ -598,10 +724,10 @@ export default function App() {
         generated.push({
           id: `frame_${base}`,
           type: 'frame',
-          x: 80,
-          y: 420,
-          w: 560,
-          h: 250,
+          x: 0,
+          y: 0,
+          w: 440,
+          h: 210,
           text: 'AI Cluster: Performance & Caching',
         });
       } else if (action === 'diagram') {
@@ -617,10 +743,10 @@ export default function App() {
           generated.push({
             id,
             type: 'rect',
-            x: 120 + idx * 215,
-            y: 420,
-            w: 170,
-            h: 80,
+            x: 0,
+            y: 0,
+            w: 165,
+            h: 78,
             text: label,
           });
           return id;
@@ -639,10 +765,10 @@ export default function App() {
         generated.push({
           id: `sum_${base}`,
           type: 'sticky',
-          x: 680,
-          y: 120,
-          w: 250,
-          h: 160,
+          x: 0,
+          y: 0,
+          w: 240,
+          h: 145,
           text: 'Summary: Profile checkout SQL & add Redis TTL.',
         });
       }
