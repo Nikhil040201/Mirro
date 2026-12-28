@@ -49,3 +49,12 @@ export async function fetchObjects(boardId, token, apiBaseUrl, signal) {
   }
   return res.json();
 }
+
+export async function fetchAiJob(boardId, jobId, token, apiBaseUrl, signal) {
+  const res = await fetch(buildUrl(`/api/boards/${boardId}/ai/jobs/${jobId}`, apiBaseUrl), {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    signal,
+  });
+  if (!res.ok) throw new Error(`Failed to fetch AI job (${res.status})`);
+  return res.json();
+}
