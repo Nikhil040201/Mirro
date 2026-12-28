@@ -80,7 +80,7 @@ if (!REDIS_URL) {
               : `Return summary JSON {"summary":"..."} for: ${JSON.stringify(payload?.objects || [])}`;
 
         const response = await ai.models.generateContent({
-          model: 'gemini-2.5-flash',
+          model: 'gemini-3.5-flash-lite',
           contents: prompt,
           config: { responseMimeType: 'application/json' },
         });
