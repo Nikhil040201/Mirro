@@ -435,7 +435,7 @@ export default function App() {
         err?.name === 'AbortError'
           ? `AI request timed out after ${AI_TIMEOUT_MS / 1000}s`
           : err;
-      recordError('ai.trigger', reason);
+      // recordError('ai.trigger', reason);
       applyLocalAiFallback(action, diagramPrompt);
       setAiStatus(`Applied ${action} locally`);
     } finally {
