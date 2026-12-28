@@ -140,25 +140,25 @@ export default function App() {
       if (!cancelled) setSyncStatus(evt.status);
     };
 
-    const rawWs = provider.ws;
-    const handleWsMessage = (event) => {
-      if (cancelled || typeof event.data !== 'string') return;
-      try {
-        const msg = JSON.parse(event.data);
-        if (msg?.type === 'ai_done' && Array.isArray(msg.objects)) {
-          applyServerObjects(msg.objects);
-          setAiStatus(`completed (${msg.action || 'ai'})`);
-        }
-      } catch {
-        // Ignore binary Yjs sync frames
-      }
-    };
+    // const rawWs = provider.ws;
+    // const handleWsMessage = (event) => {
+    //   if (cancelled || typeof event.data !== 'string') return;
+    //   try {
+    //     const msg = JSON.parse(event.data);
+    //     if (msg?.type === 'ai_done' && Array.isArray(msg.objects)) {
+    //       applyServerObjects(msg.objects);
+    //       setAiStatus(`completed (${msg.action || 'ai'})`);
+    //     }
+    //   } catch {
+    //     // Ignore binary Yjs sync frames
+    //   }
+    // };
 
     yObjects.observe(syncFromYjs);
     yComments.observe(syncFromYjs);
     provider.on('status', handleWsStatus);
     provider.on('connection-error', handleWsError);
-    rawWs?.addEventListener('message', handleWsMessage);
+    //rawWs?.addEventListener('message', handleWsMessage);
 
     indexeddb.whenSynced
       .then(() => {
@@ -174,7 +174,7 @@ export default function App() {
 
     return () => {
       cancelled = true;
-      rawWs?.removeEventListener('message', handleWsMessage);
+      //rawWs?.removeEventListener('message', handleWsMessage);
       yObjects.unobserve(syncFromYjs);
       yComments.unobserve(syncFromYjs);
       provider.off('status', handleWsStatus);

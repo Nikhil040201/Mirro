@@ -240,7 +240,6 @@ app.post('/api/internal/boards/:board_id/ai-apply', (req, res) => {
     const key = String(jobId);
     aiJobs.set(key, { jobId: key, boardId, action, status: 'completed', objects });
   }
-  broadcastRoom(boardId, { type: 'ai_done', jobId, action, objects });
   res.json({ ok: true, count: objects.length });
 });
 
