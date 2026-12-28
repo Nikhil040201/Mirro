@@ -36,9 +36,20 @@ app.use(cors());
 app.use(express.json());
 
 const rooms = new Map();
+const aiJobs = new Map();
+
 const getDoc = (id) => {
   if (!rooms.has(id)) rooms.set(id, new Y.Doc());
   return rooms.get(id);
+};
+
+let wss = null;
+const broadcastRoom = (room, payload) => {
+  if (!wss) return;
+  const data = JSON.stringify(payload);
+  wss.clients.forEach((c) => {
+    if (c.readyState === 1 && c.room === room) c.send(data);
+  });
 };
 
 let aiQueue = null;
@@ -163,10 +174,11 @@ app.patch('/api/boards/:board_id/objects/:id', (req, res) => {
   const role = getRole(req);
   if (!role) return res.status(401).json({ error: 'Unauthorized' });
   if (!['owner', 'editor'].includes(role)) return res.status(403).json({ error: 'Forbidden' });
-  const map = getDoc(req.params.board_id).getMap('objects');
+  const doc = getDoc(req.params.board_id);
+  const map = doc.getMap('objects');
   const existing = map.get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Not found' });
-  map.set(req.params.id, { ...existing, ...req.body });
+  doc.transact(() => map.set(req.params.id, { ...existing, ...req.body }), 'api-patch');
   res.json({ ok: true });
 });
 
@@ -176,14 +188,18 @@ app.post('/api/boards/:board_id/ai', async (req, res) => {
   if (!['owner', 'editor'].includes(role)) return res.status(403).json({ error: 'Forbidden' });
   const { action, payload } = req.body || {};
   const boardId = req.params.board_id;
+
   if (aiQueue) {
     try {
       const job = await aiQueue.add('facilitate', { board_id: boardId, action, payload });
-      return res.status(202).json({ jobId: job.id, status: 'queued' });
+      const jobId = String(job.id);
+      aiJobs.set(jobId, { jobId, boardId, action, status: 'queued', objects: [] });
+      return res.status(202).json({ jobId, status: 'queued' });
     } catch (err) {
       console.error('[server] Queue add failed:', err?.code || err?.message);
     }
   }
+
   const fallback =
     action === 'diagram'
       ? {
@@ -195,30 +211,58 @@ app.post('/api/boards/:board_id/ai', async (req, res) => {
       : action === 'cluster'
         ? { frames: [{ title: 'Clustered Notes', x: 90, y: 80, w: 480, h: 240 }] }
         : { summary: 'Summary: review bottlenecks, cache hot reads.' };
-  applyAi(getDoc(boardId), action, fallback);
-  res.status(202).json({ jobId: `local_${Date.now()}`, status: 'applied-local' });
+
+  const doc = getDoc(boardId);
+  applyAi(doc, action, fallback);
+  const objects = Array.from(doc.getMap('objects').values());
+  const jobId = `local_${Date.now()}`;
+  aiJobs.set(jobId, { jobId, boardId, action, status: 'completed', objects });
+  broadcastRoom(boardId, { type: 'ai_done', jobId, action, objects });
+  res.status(202).json({ jobId, status: 'applied-local', objects });
+});
+
+app.get('/api/boards/:board_id/ai/jobs/:job_id', (req, res) => {
+  const role = getRole(req);
+  if (!role) return res.status(401).json({ error: 'Unauthorized' });
+  const job = aiJobs.get(String(req.params.job_id));
+  if (!job) return res.status(404).json({ status: 'pending', objects: [] });
+  res.json(job);
 });
 
 app.post('/api/internal/boards/:board_id/ai-apply', (req, res) => {
-  applyAi(getDoc(req.params.board_id), req.body?.action, req.body?.result);
-  res.json({ ok: true });
+  const boardId = req.params.board_id;
+  const { jobId, action, result } = req.body || {};
+  const doc = getDoc(boardId);
+  applyAi(doc, action, result);
+
+  const objects = Array.from(doc.getMap('objects').values());
+  if (jobId !== undefined && jobId !== null) {
+    const key = String(jobId);
+    aiJobs.set(key, { jobId: key, boardId, action, status: 'completed', objects });
+  }
+  broadcastRoom(boardId, { type: 'ai_done', jobId, action, objects });
+  res.json({ ok: true, count: objects.length });
 });
 
 const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`[server] Listening on port ${PORT} (redis=${REDIS_URL ? 'on' : 'off'})`);
+  if (!process.env.SERVER_URL) {
+    process.env.SERVER_URL = `http://127.0.0.1:${PORT}`;
+  }
   if (process.env.RUN_WORKER !== 'false') {
     import('../../worker/src/index.js').catch((err) => {
       console.error('[server] Failed to start embedded worker:', err);
     });
   }
 });
+
 server.on('clientError', (err, socket) => {
   if (err?.code !== 'ECONNRESET' && socket?.writable) {
     socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
   }
 });
 
-const wss = new WebSocketServer({ noServer: true });
+wss = new WebSocketServer({ noServer: true });
 server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   if (!url.pathname.startsWith('/ws')) {
@@ -231,6 +275,7 @@ server.on('upgrade', (req, socket, head) => {
     wss.emit('connection', ws, req);
   });
 });
+
 wss.on('connection', (ws) => {
   ws.on('error', (err) => {
     if (err?.code !== 'ECONNRESET') {
