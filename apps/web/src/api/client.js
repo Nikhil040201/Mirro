@@ -11,7 +11,7 @@ function buildUrl(path, overrideBase) {
 }
 
 export async function triggerAiAction(boardId, token, action, payload = {}) {
-  const { apiBaseUrl, ...bodyPayload } = payload;
+  const { apiBaseUrl, signal, ...bodyPayload } = payload;
   const res = await fetch(buildUrl(`/api/boards/${boardId}/ai`, apiBaseUrl), {
     method: 'POST',
     headers: {
@@ -19,6 +19,7 @@ export async function triggerAiAction(boardId, token, action, payload = {}) {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify({ action, ...bodyPayload }),
+    signal,
   });
 
   if (!res.ok) {
@@ -27,9 +28,10 @@ export async function triggerAiAction(boardId, token, action, payload = {}) {
   return res.json();
 }
 
-export async function createEvalSession(apiBaseUrl) {
+export async function createEvalSession(apiBaseUrl, signal) {
   const res = await fetch(buildUrl('/api/eval/session', apiBaseUrl), {
     method: 'POST',
+    signal,
   });
   if (!res.ok) {
     throw new Error(`Failed to create eval session (${res.status})`);
@@ -37,9 +39,10 @@ export async function createEvalSession(apiBaseUrl) {
   return res.json();
 }
 
-export async function fetchObjects(boardId, token, apiBaseUrl) {
+export async function fetchObjects(boardId, token, apiBaseUrl, signal) {
   const res = await fetch(buildUrl(`/api/boards/${boardId}/objects`, apiBaseUrl), {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
+    signal,
   });
   if (!res.ok) {
     throw new Error(`Failed to fetch objects (${res.status})`);

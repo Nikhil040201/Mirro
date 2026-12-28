@@ -35,6 +35,14 @@ const API_BASE_URL = (() => {
   return (match ? match[0] : '').replace(/\/$/, '');
 })();
 
+const AI_TIMEOUT_MS = 8000;
+
+const DIAGRAM_PRESETS = [
+  { label: 'URL Shortener', prompt: 'Client -> API Gateway -> Redis Cache -> PostgreSQL' },
+  { label: 'Checkout Flow', prompt: 'Auth -> Order Service -> Payment Gateway -> Queue' },
+  { label: 'Realtime Chat', prompt: 'Client -> WS Gateway -> Redis Pub/Sub -> Worker -> DB' },
+];
+
 export default function App() {
   const [boardId, setBoardId] = useState('board_demo');
   const [role, setRole] = useState('owner');
@@ -355,18 +363,8 @@ export default function App() {
 
   const handlePointerUp = () => setInteraction(null);
 
-  const runAi = async (action) => {
-    if (!canEdit) return;
-    setAiStatus(`Queued ${action}...`);
-    try {
-      const res = await triggerAiAction(boardId, activeToken, action, {
-        objects,
-        prompt: diagramPrompt,
-        apiBaseUrl: API_BASE_URL,
-      });
-      setAiStatus(`${res.status || 'queued'} (${action})`);
-    } catch (err) {
-      recordError('ai.trigger', err);
+  const applyLocalAiFallback = useCallback(
+    (action, promptText) => {
       mutateObjects((map) => {
         if (action === 'cluster') {
           const id = `frame_${Date.now()}`;
@@ -381,12 +379,19 @@ export default function App() {
           });
         } else if (action === 'diagram') {
           const base = Date.now();
-          ['Client', 'API Gateway', 'Cache/DB'].forEach((label, idx) => {
+          const parsedNodes = String(promptText || '')
+            .split(/->|→|,/)
+            .map((part) => part.trim())
+            .filter(Boolean)
+            .slice(0, 5);
+          const labels = parsedNodes.length >= 2 ? parsedNodes : ['Client', 'API Gateway', 'Cache/DB'];
+
+          labels.forEach((label, idx) => {
             const id = `node_${base}_${idx}`;
             map.set(id, {
               id,
               type: 'rect',
-              x: 120 + idx * 210,
+              x: 120 + idx * 200,
               y: 380,
               w: 165,
               h: 80,
@@ -406,7 +411,35 @@ export default function App() {
           });
         }
       }, 'ai-facilitator');
+    },
+    [mutateObjects]
+  );
+
+  const runAi = async (action) => {
+    if (!canEdit) return;
+    setAiStatus(`Queued ${action}...`);
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
+
+    try {
+      const res = await triggerAiAction(boardId, activeToken, action, {
+        objects,
+        prompt: diagramPrompt,
+        apiBaseUrl: API_BASE_URL,
+        signal: controller.signal,
+      });
+      setAiStatus(`${res?.status || 'queued'} (${action})`);
+    } catch (err) {
+      const reason =
+        err?.name === 'AbortError'
+          ? `AI request timed out after ${AI_TIMEOUT_MS / 1000}s`
+          : err;
+      recordError('ai.trigger', reason);
+      applyLocalAiFallback(action, diagramPrompt);
       setAiStatus(`Applied ${action} locally`);
+    } finally {
+      clearTimeout(timeoutId);
     }
   };
 
@@ -656,17 +689,45 @@ export default function App() {
           )}
 
           {panel === 'ai' && (
-            <div className="card">
-              <div style={{ fontSize: 12, color: 'var(--muted)' }}>Status: {aiStatus}</div>
+            <div className="card ai-panel-card">
+              <div className="ai-status-row">
+                <span className="ai-label">AI Facilitator</span>
+                <span className="ai-status-text">{aiStatus}</span>
+              </div>
+
               <button className="btn btn-primary" onClick={() => runAi('cluster')} disabled={!canEdit}>
                 Cluster Stickies
               </button>
-              <input
-                className="input"
-                value={diagramPrompt}
-                onChange={(e) => setDiagramPrompt(e.target.value)}
-              />
-              <button className="btn" onClick={() => runAi('diagram')} disabled={!canEdit}>
+
+              <div className="ai-prompt-box">
+                <label className="ai-prompt-label" htmlFor="diagram-prompt-input">
+                  Diagram Prompt
+                </label>
+                <textarea
+                  id="diagram-prompt-input"
+                  className="input ai-prompt-input"
+                  rows={3}
+                  value={diagramPrompt}
+                  onChange={(e) => setDiagramPrompt(e.target.value)}
+                  placeholder="e.g., Client -> API Gateway -> Redis -> Postgres"
+                  disabled={!canEdit}
+                />
+                <div className="ai-chip-row">
+                  {DIAGRAM_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      className="ai-chip"
+                      onClick={() => setDiagramPrompt(preset.prompt)}
+                      disabled={!canEdit}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button className="btn btn-accent" onClick={() => runAi('diagram')} disabled={!canEdit}>
                 Text to Diagram
               </button>
               <button className="btn" onClick={() => runAi('summary')} disabled={!canEdit}>

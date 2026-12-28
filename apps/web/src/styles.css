@@ -113,9 +113,10 @@ body,
   font-weight: 500;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
 }
 
 .btn:hover:not(:disabled) {
@@ -136,6 +137,17 @@ body,
 
 .btn-primary:hover:not(:disabled) {
   background: #4338ca;
+}
+
+.btn-accent {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #fff;
+}
+
+.btn-accent:hover:not(:disabled) {
+  background: #1e293b;
+  border-color: #1e293b;
 }
 
 .btn-danger-soft {
@@ -393,6 +405,91 @@ body,
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.ai-panel-card {
+  gap: 10px;
+  background: linear-gradient(180deg, #ffffff 0%, var(--surface-2) 100%);
+}
+
+.ai-status-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.ai-label {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.ai-status-text {
+  color: var(--muted);
+  text-align: right;
+}
+
+.ai-prompt-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1.5px solid #c7d2fe;
+  background: var(--accent-soft);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+.ai-prompt-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.ai-prompt-input {
+  min-height: 76px;
+  resize: vertical;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.45;
+  box-shadow: var(--shadow-sm);
+}
+
+.ai-prompt-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.18);
+}
+
+.ai-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ai-chip {
+  border: 1px solid #c7d2fe;
+  background: var(--surface);
+  color: var(--accent);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.ai-chip:hover:not(:disabled) {
+  background: #e0e7ff;
+  border-color: var(--accent);
+}
+
+.ai-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .input {
